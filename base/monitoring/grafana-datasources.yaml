@@ -1,0 +1,74 @@
+# Grafana Datasource Configuration
+# Auto-provisioned datasources
+
+apiVersion: 1
+
+datasources:
+  - name: Prometheus
+    type: prometheus
+    access: proxy
+    url: http://prometheus.monitoring.svc:9090
+    isDefault: true
+    editable: false
+    jsonData:
+      timeInterval: "15s"
+      httpMethod: POST
+      exemplarTraceIdDestinations:
+        - name: traceID
+          datasourceUid: tempo
+      defaultEditor: code
+    secureJsonData: {}
+    version: 1
+
+  - name: Loki
+    type: loki
+    access: proxy
+    url: http://loki.monitoring.svc:3100
+    editable: false
+    jsonData:
+      derivedFields:
+        - datasourceUid: tempo
+          matcherRegex: "traceID=(\\w+)"
+          name: TraceID
+          url: "$${__value.raw}"
+      maxLines: 1000
+      timeout: 60
+      httpMethod: POST
+    secureJsonData: {}
+    version: 1
+
+  - name: Tempo
+    type: tempo
+    access: proxy
+    url: http://tempo.monitoring.svc:3200
+    editable: false
+    jsonData:
+      tracesToLogsV2:
+        datasourceUid: loki
+        filterByTraceID: true
+        filterBySpanID: true
+      nodeGraph:
+        enabled: true
+    secureJsonData: {}
+    version: 1
+
+  - name: Thanos
+    type: prometheus
+    access: proxy
+    url: http://thanos-query.monitoring.svc:9090
+    editable: false
+    jsonData:
+      timeInterval: "30s"
+      httpMethod: POST
+    secureJsonData: {}
+    version: 1
+
+  - name: CloudWatch
+    type: cloudwatch
+    access: proxy
+    editable: false
+    jsonData:
+      authType: default
+      defaultRegion: us-east-1
+      timeField: Timestamp
+    version: 1

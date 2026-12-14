@@ -1,0 +1,168 @@
+# Alertmanager Configuration
+# High-availability alert routing with Slack, PagerDuty, and email integrations
+
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: alertmanager-config
+  namespace: monitoring
+  labels:
+    app.kubernetes.io/name: alertmanager
+data:
+  alertmanager.yml: |
+    global:
+      resolve_timeout: 5m
+      smtp_smarthost: smtp.gmail.com:587
+      smtp_from: alertmanager@cloudforge.io
+      smtp_auth_username: alertmanager@cloudforge.io
+      smtp_require_tls: true
+
+    templates:
+    - '/etc/alertmanager/templates/*.tmpl'
+
+    route:
+      receiver: cloudforge-default
+      group_by: ['alertname', 'namespace', 'service', 'severity']
+      group_wait: 30s
+      group_interval: 5m
+      repeat_interval: 4h
+      routes:
+      - receiver: cloudforge-critical
+        match:
+          severity: critical
+        group_wait: 10s
+        group_interval: 1m
+        repeat_interval: 1h
+        continue: true
+
+      - receiver: cloudforge-warning
+        match:
+          severity: warning
+        group_wait: 30s
+        group_interval: 5m
+        repeat_interval: 4h
+
+      - receiver: cloudforge-sre
+        match:
+          severity: critical
+          team: sre
+        group_wait: 10s
+        group_interval: 1m
+        repeat_interval: 30m
+
+      - receiver: cloudforge-platform
+        match:
+          team: platform
+        group_wait: 30s
+        group_interval: 5m
+        repeat_interval: 2h
+
+      - receiver: cloudforge-finops
+        match:
+          category: cost
+        group_wait: 1h
+        group_interval: 6h
+        repeat_interval: 24h
+
+      - receiver: cloudforge-security
+        match:
+          category: security
+        group_wait: 10s
+        group_interval: 5m
+        repeat_interval: 1h
+
+      - receiver: cloudforge-slo
+        match:
+          category: reliability
+          slo: "true"
+        group_wait: 5m
+        group_interval: 15m
+        repeat_interval: 2h
+
+    receivers:
+    - name: cloudforge-default
+      slack_configs:
+      - api_url: '${SLACK_WEBHOOK_URL}'
+        channel: "#cloudforge-alerts"
+        send_resolved: true
+        title: "{{ .GroupLabels.alertname }}"
+        text: "{{ range .Alerts }}{{ .Annotations.summary }}\n{{ .Annotations.description }}\n{{ end }}"
+        color: '{{ if eq .Status "resolved" }}good{{ else }}danger{{ end }}'
+
+    - name: cloudforge-critical
+      slack_configs:
+      - api_url: '${SLACK_WEBHOOK_URL}'
+        channel: "#cloudforge-critical"
+        send_resolved: true
+        title: "CRITICAL: {{ .GroupLabels.alertname }}"
+        text: |
+          {{ range .Alerts }}
+          {{ .Annotations.summary }}
+          {{ .Annotations.description }}
+          Runbook: {{ .Annotations.runbook_url }}
+          {{ end }}
+        color: '{{ if eq .Status "resolved" }}good{{ else }}danger{{ end }}'
+        actions:
+          - type: button
+            text: "View Dashboard"
+            url: "https://grafana.cloudforge.io/d/platform-overview"
+          - type: button
+            text: "Runbook"
+            url: "{{ (index .Alerts 0).Annotations.runbook_url }}"
+      pagerduty_configs:
+      - routing_key: '${PAGERDUTY_ROUTING_KEY}'
+        severity: critical
+        description: "{{ .GroupLabels.alertname }} - {{ .CommonLabels.service }}"
+        details:
+          num_firing: "{{ .Alerts.Firing | len }}"
+          num_resolved: "{{ .Alerts.Resolved | len }}"
+          dashboard_url: "https://grafana.cloudforge.io/d/platform-overview"
+      email_configs:
+      - to: "sre@cloudforge.io"
+        from: "alertmanager@cloudforge.io"
+        smarthost: "smtp.gmail.com:587"
+        headers:
+          Subject: "[CRITICAL] CloudForge Alert: {{ .GroupLabels.alertname }}"
+
+    - name: cloudforge-warning
+      slack_configs:
+      - api_url: '${SLACK_WEBHOOK_URL}'
+        channel: "#cloudforge-alerts"
+        send_resolved: true
+
+    inhibit_rules:
+    - source_match:
+        severity: critical
+      target_match:
+        severity: warning
+      equal: ['alertname', 'namespace', 'service']
+
+    - source_match:
+        severity: critical
+      target_match:
+        severity: info
+      equal: ['alertname', 'namespace', 'service']
+
+    - source_match:
+        alertname: SLOErrorBudgetExhausted
+      target_match:
+        alertname: SLOErrorBudgetLow
+      equal: ['service']
+
+    - source_match:
+        alertname: SLOErrorBudgetBurnRateHigh
+      target_match_re:
+        alertname: HighErrorRate|HighLatency
+      equal: ['service']
+
+    mute_time_intervals:
+    - name: off-hours
+      time_intervals:
+      - times:
+          - start_time: "22:00"
+            end_time: "06:00"
+        weekdays: ['saturday', 'sunday']
+      - times:
+          - start_time: "22:00"
+            end_time: "08:00"
+        weekdays: ['monday', 'tuesday', 'wednesday', 'thursday', 'friday']

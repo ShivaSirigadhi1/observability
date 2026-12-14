@@ -1,0 +1,263 @@
+# Helm Values for Enterprise Monitoring Stack
+# This file contains all configurable parameters for the monitoring stack
+
+# Global Configuration
+global:
+  clusterName: "cloudforge-prod"
+  environment: "production"
+  region: "us-east-1"
+  project: "cloudforge"
+  tags:
+    Environment: production
+    Project: cloudforge
+    Tier: observability
+
+# Prometheus Configuration
+prometheus:
+  enabled: true
+  prometheusVersion: v2.50.1
+  serviceMonitorSelectorNilUsesHelmValues: false
+  prometheusSpec:
+    replicas: 2
+    # HA configuration
+    retention: 30d
+    storageSpec:
+      volumeClaimTemplate:
+        resources:
+          requests:
+            memory: "512Mi"
+    externalLabels:
+      cluster: "${global.clusterName}"
+      environment: "${global.environment}"
+    resources:
+      requests:
+        memory: 512Mi
+        cpu: 250m
+      limits:
+        memory: 1Gi
+        cpu: 500m
+    # Remote write to Thanos
+    remoteWrite:
+      - url: http://thanos-receive.monitoring.svc:19291/api/v1/receive
+        queueConfig:
+          capacity: 10000
+          maxShards: 200
+          minShards: 1
+          maxSamplesPerSend: 5000
+          batchSendDeadline: 5s
+
+# Alertmanager Configuration
+alertmanager:
+  enabled: true
+  alertmanagerVersion: v0.26.0
+  replicas: 3
+  config:
+    global:
+      resolve_timeout: 5m
+    route:
+      receiver: default
+      group_by: ['alertname', 'namespace', 'service', 'severity']
+      group_wait: 30s
+      group_interval: 5m
+      repeat_interval: 4h
+      routes:
+      - receiver: critical-pagerduty
+        match:
+          severity: critical
+        continue: true
+    receivers:
+    - name: 'default'
+      slack_configs:
+      - api_url: '${SLACK_WEBHOOK_URL}'
+        channel: "#cloudforge-alerts"
+    - name: 'critical-pagerduty'
+      pagerduty_configs:
+      - routing_key: '${PAGERDUTY_ROUTING_KEY}'
+        severity: critical
+  resources:
+    requests:
+      memory: 256Mi
+      cpu: 100m
+    limits:
+      memory: 512Mi
+      cpu: 500m
+
+# Grafana Configuration
+grafana:
+  enabled: true
+  grafanaVersion: 10.0.3
+  adminPassword: "${GRAFANA_ADMIN_PASSWORD}"
+  adminUser: admin
+  replicas: 2
+  datasources:
+    datasources.yaml:
+      apiVersion: 1
+      datasources:
+      - name: Prometheus
+        type: prometheus
+        access: proxy
+        url: http://prometheus.monitoring.svc:9090
+        isDefault: true
+      - name: Loki
+        type: loki
+        access: proxy
+        url: http://loki.monitoring.svc:3100
+      - name: Tempo
+        type: tempo
+        access: proxy
+        url: http://tempo.monitoring.svc:3200
+  dashboards:
+    default:
+      platform-overview:
+        gnetId: 12345
+        revision: 1
+        dataSource: Prometheus
+  resources:
+    requests:
+      memory: 512Mi
+      cpu: 200m
+    limits:
+      memory: 1Gi
+      cpu: 500m
+  persistence:
+    enabled: true
+    size: 10Gi
+    storageClassName: gp3
+
+# Loki Configuration
+loki:
+  enabled: true
+  lokiVersion: v2.9.1
+  replicas: 3
+  storage:
+    type: S3
+    bucketNames:
+      chunks: "${global.project}-${global.environment}-observability"
+      ruler: "${global.project}-${global.environment}-observability"
+      admin: "${global.project}-${global.environment}-observability"
+    s3:
+      endpoint: s3.amazonaws.com
+      region: "${global.region}"
+      buckets:
+        - name: "${global.project}-${global.environment}-observability"
+          object_name: "logs/{filename}"
+          expiration: 365d
+  auth_enabled: false
+  schema_config:
+    configs:
+      - from: 2023-10-03
+        store: aws
+        object_store: s3
+        schema: v13
+  resources:
+    requests:
+      memory: 512Mi
+      cpu: 250m
+    limits:
+      memory: 1Gi
+      cpu: 500m
+
+# Tempo Configuration
+tempo:
+  enabled: true
+  tempoVersion: v2.4.0
+  replicas: 3
+  storage:
+    type: S3
+    bucket_names:
+      tracing: "${global.project}-${global.environment}-observability"
+    s3:
+      endpoint: s3.amazonaws.com
+      region: "${global.region}"
+      bucket: "${global.project}-${global.environment}-observability"
+      object_name: "traces/{filename}"
+      expiration: 90d
+  tracing:
+    enabled: true
+  resources:
+    requests:
+      memory: 512Mi
+      cpu: 250m
+    limits:
+      memory: 1Gi
+      cpu: 500m
+
+# OTel Collector Configuration
+otelCollector:
+  enabled: true
+  mode: gateway
+  replicas: 2
+  config:
+    receivers:
+      otlp:
+        protocols:
+          grpc:
+            endpoint: 0.0.0.0:4317
+          http:
+            endpoint: 0.0.0.0:4318
+    processors:
+      batch:
+        send_batch_size: 8192
+        timeout: 200ms
+      memory_limiter:
+        check_interval: 1s
+        limit_mib: 1024
+    exporters:
+      prometheus:
+        endpoint: 0.0.0.0:8889
+      loki:
+        endpoint: http://loki.monitoring.svc:3100/loki/api/v1/push
+      otlp:
+        endpoint: tempo.monitoring.svc:4317
+  resources:
+    requests:
+      memory: 512Mi
+      cpu: 250m
+    limits:
+      memory: 1Gi
+      cpu: 500m
+
+# Thanos Configuration
+thanos:
+  receive:
+    enabled: true
+    replicas: 2
+    objectStorage:
+      config:
+        type: S3
+        config:
+          bucket: "${global.project}-${global.environment}-observability"
+          endpoint: s3.amazonaws.com
+          region: "${global.region}"
+    resources:
+      requests:
+        memory: 512Mi
+        cpu: 250m
+      limits:
+        memory: 1Gi
+        cpu: 500m
+  store:
+    enabled: true
+    objectStorage:
+      config:
+        type: S3
+        config:
+          bucket: "${global.project}-${global.environment}-observability"
+          endpoint: s3.amazonaws.com
+          region: "${global.region}"
+    resources:
+      requests:
+        memory: 512Mi
+        cpu: 250m
+      limits:
+        memory: 1Gi
+        cpu: 500m
+  query:
+    enabled: true
+    resources:
+      requests:
+        memory: 512Mi
+        cpu: 250m
+      limits:
+        memory: 1Gi
+        cpu: 500m

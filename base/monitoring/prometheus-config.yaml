@@ -1,0 +1,193 @@
+# Prometheus Configuration
+# Metrics collection with Thanos integration
+
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: prometheus-config
+  namespace: monitoring
+  labels:
+    app.kubernetes.io/name: prometheus-server
+data:
+  prometheus.yml: |
+    global:
+      scrape_interval: 15s
+      evaluation_interval: 15s
+      scrape_timeout: 10s
+      external_labels:
+        cluster: {{ CLUSTER_NAME }}
+        region: {{ AWS_REGION }}
+        environment: {{ ENVIRONMENT }}
+        prometheus: prometheus
+
+    rule_files:
+    - /etc/prometheus/rules/*.yml
+    - /etc/prometheus/alerting-rules.yml
+
+    alerting:
+      alertmanagers:
+      - static_configs:
+        - targets:
+          - alertmanager.monitoring.svc:9093
+        - targets:
+          - alertmanager-secondary.monitoring.svc:9093
+        retry_interval: 5s
+        timeout: 10s
+        api_version: v2
+
+    scrape_configs:
+    # OTLP Collector Metrics
+    - job_name: 'otel-collector'
+      kubernetes_sd_configs:
+      - role: endpoints
+        namespaces:
+          names:
+          - monitoring
+        selectors:
+        - role: endpoints
+          label: app.kubernetes.io/name=otel-collector
+      relabel_configs:
+      - source_labels: [__meta_kubernetes_endpoint_port_name]
+        regex: prometheus
+        action: keep
+      - source_labels: [__meta_kubernetes_namespace]
+        target_label: namespace
+      - source_labels: [__meta_kubernetes_pod_name]
+        target_label: pod
+      - source_labels: [__meta_kubernetes_service_name]
+        target_label: service
+
+    # Kubernetes Components
+    - job_name: 'kubernetes-nodes'
+      kubernetes_sd_configs:
+      - role: node
+      relabel_configs:
+      - source_labels: [__address__]
+        regex: '(.+):(.+)'
+        target_label: __address__
+        replacement: '${1}:9100'
+      - source_labels: [__meta_kubernetes_node_label_kubernetes_io_hostname]
+        target_label: instance
+
+    - job_name: 'kubernetes-nodes-stats'
+      kubernetes_sd_configs:
+      - role: node
+      scheme: https
+      tls_config:
+        ca_file: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt
+        insecure_skip_verify: true
+      bearer_token_file: /var/run/secrets/kubernetes.io/serviceaccount/token
+      relabel_configs:
+      - source_labels: [__address__]
+        regex: '(.+):(.+)'
+        target_label: __address__
+        replacement: '${1}:10250'
+      metric_relabel_configs:
+      - source_labels: [__name__]
+        regex: 'kube_pod_container_resource_requests'
+        action: keep
+
+    # Kube State Metrics
+    - job_name: 'kube-state-metrics'
+      kubernetes_sd_configs:
+      - role: service
+        namespaces:
+          names:
+          - monitoring
+        selectors:
+        - role: service
+          label: app.kubernetes.io/name=kube-state-metrics
+      relabel_configs:
+      - source_labels: [__meta_kubernetes_service_name]
+        target_label: service
+
+    # Application Scrape Targets
+    - job_name: 'platform-api'
+      kubernetes_sd_configs:
+      - role: endpoints
+        namespaces:
+          names:
+          - cloudforge-production
+          - cloudforge-staging
+          - cloudforge-dev
+        selectors:
+        - role: endpoints
+          label: app.kubernetes.io/name=platform-api
+      relabel_configs:
+      - source_labels: [__meta_kubernetes_endpoint_port_name]
+        regex: metrics
+        action: keep
+      metric_relabel_configs:
+      - source_labels: [__name__]
+        regex: 'go_.*'
+        action: drop
+
+    - job_name: 'platform-ui'
+      kubernetes_sd_configs:
+      - role: endpoints
+        namespaces:
+          names:
+          - cloudforge-production
+          - cloudforge-staging
+      relabel_configs:
+      - source_labels: [__meta_kubernetes_endpoint_port_name]
+        regex: metrics
+        action: keep
+      metric_relabel_configs:
+      - source_labels: [__name__]
+        regex: 'go_.*'
+        action: drop
+
+    # Thanos Sidecar
+    - job_name: 'thanos-sidecar'
+      kubernetes_sd_configs:
+      - role: endpoints
+        namespaces:
+          names:
+          - monitoring
+        selectors:
+        - role: endpoints
+          label: app.kubernetes.io/name=thanos-sidecar
+      relabel_configs:
+      - source_labels: [__meta_kubernetes_endpoint_port_name]
+        regex: http
+        action: keep
+
+    # Blackbox Exporter for External Checks
+    - job_name: 'blackbox-http'
+      metrics_path: /probe
+      params:
+        module: [http_2xx]
+      static_configs:
+      - targets:
+        - https://api.cloudforge.io/healthz
+        - https://cloudforge.io/healthz
+        - https://staging-api.cloudforge.io/healthz
+      relabel_configs:
+      - source_labels: [__address__]
+        target_label: __param_target
+      - source_labels: [__param_target]
+        target_label: instance
+      - target_label: __address__
+        replacement: blackbox-exporter.monitoring.svc:9115
+
+    # Remote Write Configuration
+    remote_write:
+    - url: http://thanos-receive.monitoring.svc:19291/api/v1/receive
+      queue_config:
+        capacity: 10000
+        max_shards: 200
+        min_shards: 1
+        max_samples_per_send: 5000
+        batch_send_deadline: 5s
+        min_backoff: 30ms
+        max_backoff: 100ms
+      write_relabel_configs:
+      - source_labels: [__name__]
+        regex: 'go_.*'
+        action: drop
+      - source_labels: [__name__]
+        regex: 'process_.*'
+        action: drop
+      send_metadata: true
+      enable_http2: true

@@ -1,0 +1,29 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: monitoring
+  labels:
+    app.kubernetes.io/name: monitoring
+    environment: {{ .Values.environment | default "production" }}
+    tier: observability
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: cloudforge-production
+  labels:
+    app.kubernetes.io/name: platform
+    environment: production
+    tier: application
+  annotations:
+    prometheus.io/scrape: "true"
+    prometheus.io/port: "8080"
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: cloudforge-staging
+  labels:
+    app.kubernetes.io/name: platform
+    environment: staging
+    tier: application
